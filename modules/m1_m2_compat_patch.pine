@@ -1,0 +1,329 @@
+// -----------------------------------------------------------------------------
+// M1 CACHE (drop-in replacement block; remove old M1/M2 blocks before paste)
+// -----------------------------------------------------------------------------
+const string CACHE_INDICATORS = "CACHE_INDICATORS"
+const string CACHE_CONTEXT    = "CACHE_CONTEXT"
+
+const int M1_ERR_LATCH_BARS = 10
+
+
+// Public mirror vars for modules that read plain identifiers (e.g. M3/M4)
+var bool m1_inited = false
+var bool m2_inited = false
+var bool m1_step0_done = false
+var bool m2_step0_done = false
+var int  m1_last_write_bar = na
+var int  m1_last_update_bar = na
+var int  m2_last_update_bar = na
+
+var bool[]   m1_inited_ref             = array.new_bool(1, false)
+var bool[]   m1_step0_done_ref         = array.new_bool(1, false)
+var bool[]   m1_do_update_pending_ref  = array.new_bool(1, false)
+var bool[]   m1_prev_op_ref            = array.new_bool(1, false)
+var bool[]   m1_prev_op_valid_ref      = array.new_bool(1, false)
+
+var int[]    m1_last_write_bar_ref     = array.new_int(1, na)
+var int[]    m1_last_update_bar_ref    = array.new_int(1, na)
+var int[]    m1_last_error_bar_ref     = array.new_int(1, na)
+var string[] m1_status_rsp_snap_ref    = array.new_string(1, "STATUS_RSP|m=M1|enabled=0|lvl=0.0000|load=0.0000|errors=0|age_b=-1")
+
+var float[]  __cache_empty             = array.new_float(0)
+var float[]  __cache_ind               = array.new_float(0)
+var float[]  __cache_ctx               = array.new_float(0)
+
+m1_clamp01(float x) =>
+    math.max(0.0, math.min(1.0, x))
+
+m1_raise_error() =>
+    array.set(m1_last_error_bar_ref, 0, bar_index)
+    true
+
+m1_is_inited_internal() =>
+    array.get(m1_inited_ref, 0)
+
+m1_is_enabled() =>
+    m1_is_inited_internal() and enable_cache_system
+
+m1_operational_now() =>
+    m1_is_inited_internal() and enable_cache_system and enable_system_core and system_initialized
+
+m1_step1_gate_active() =>
+    m1_is_inited_internal() and enable_cache_system
+
+m1_cache_age_bars() =>
+    int w = array.get(m1_last_write_bar_ref, 0)
+    na(w) ? -1 : math.max(0, bar_index - w)
+
+m1_cache_clear_all() =>
+    array.clear(__cache_ind)
+    array.clear(__cache_ctx)
+    true
+
+m1_arr_copy(float[] src, float[] dst) =>
+    array.clear(dst)
+    int n = array.size(src)
+    int i = 0
+    while i < n
+        array.push(dst, nz(array.get(src, i), 0.0))
+        i += 1
+    true
+
+cache_set(string key, float[] payload) =>
+    bool ok = false
+
+    if m1_is_inited_internal() and enable_cache_system
+        if key == CACHE_INDICATORS
+            m1_arr_copy(payload, __cache_ind)
+            array.set(m1_last_write_bar_ref, 0, bar_index)
+            ok := true
+        else if key == CACHE_CONTEXT
+            m1_arr_copy(payload, __cache_ctx)
+            array.set(m1_last_write_bar_ref, 0, bar_index)
+            ok := true
+
+        if not ok
+            m1_raise_error()
+
+    ok
+
+cache_get(string key) =>
+    key == CACHE_INDICATORS ? __cache_ind : key == CACHE_CONTEXT ? __cache_ctx : __cache_empty
+
+m1_step0_init_once() =>
+    if array.get(m1_step0_done_ref, 0)
+        true
+    else
+        array.set(m1_do_update_pending_ref, 0, false)
+        array.set(m1_prev_op_ref, 0, false)
+        array.set(m1_prev_op_valid_ref, 0, false)
+
+        array.set(m1_last_write_bar_ref, 0, na)
+        array.set(m1_last_update_bar_ref, 0, na)
+        array.set(m1_last_error_bar_ref, 0, na)
+
+        m1_cache_clear_all()
+
+        array.set(m1_status_rsp_snap_ref, 0, "STATUS_RSP|m=M1|enabled=0|lvl=0.0000|load=0.0000|errors=0|age_b=-1")
+
+        array.set(m1_inited_ref, 0, true)
+        array.set(m1_step0_done_ref, 0, true)
+        true
+
+m1_step2_calc() =>
+    bool op = m1_operational_now()
+    array.set(m1_do_update_pending_ref, 0, op)
+
+    [float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na),
+     float(na), float(na), float(na), float(na), float(na)]
+
+m1_step3_apply(
+    float mi0, float mi1, float mi2, float mi3, float mi4,
+    float mi5, float mi6, float mi7, float mi8, float mi9,
+    float mi10,float mi11,float mi12,float mi13,float mi14,
+    float mi15,float mi16,float mi17,float mi18,float mi19,
+    float mk0, float mk1, float mk2, float mk3, float mk4,
+    float mk5, float mk6, float mk7, float mk8, float mk9,
+    float tt0, float tt1, float tt2, float tt3, float tt4
+) =>
+    bool pend = array.get(m1_do_update_pending_ref, 0)
+    if barstate.isconfirmed and pend
+        array.set(m1_last_update_bar_ref, 0, bar_index)
+
+    array.set(m1_do_update_pending_ref, 0, false)
+    true
+
+m1_step4_transitions() =>
+    if not m1_is_inited_internal()
+        true
+    else
+        bool op = m1_operational_now()
+
+        if not array.get(m1_prev_op_valid_ref, 0)
+            array.set(m1_prev_op_ref, 0, op)
+            array.set(m1_prev_op_valid_ref, 0, true)
+
+            if not op
+                m1_cache_clear_all()
+        else
+            bool prev = array.get(m1_prev_op_ref, 0)
+
+            if prev and not op
+                m1_cache_clear_all()
+
+            array.set(m1_prev_op_ref, 0, op)
+
+        true
+
+m1_step5_draw() =>
+    true
+
+m1_step6_status_snapshot_update() =>
+    bool en = m1_is_enabled()
+
+    int w = array.get(m1_last_write_bar_ref, 0)
+    int u = array.get(m1_last_update_bar_ref, 0)
+    int e = array.get(m1_last_error_bar_ref, 0)
+
+    float lvl = (en and w == bar_index) ? 1.0 : 0.0
+    float load = (en and u == bar_index) ? 1.0 : 0.0
+
+    bool err_latched = (not na(e)) and (bar_index - e <= M1_ERR_LATCH_BARS)
+    int err = (en and err_latched) ? 1 : 0
+
+    string rsp = (
+        "STATUS_RSP|m=M1|enabled=" + (en ? "1" : "0") +
+        "|lvl=" + str.tostring(m1_clamp01(lvl), "#.####") +
+        "|load=" + str.tostring(m1_clamp01(load), "#.####") +
+        "|errors=" + str.tostring(err) +
+        "|age_b=" + str.tostring(m1_cache_age_bars())
+    )
+
+    array.set(m1_status_rsp_snap_ref, 0, rsp)
+    true
+
+get_module1_status_rsp() =>
+    array.get(m1_status_rsp_snap_ref, 0)
+
+// Optional alias for downstream modules/HUDs.
+m1_is_ready() =>
+    m1_inited
+
+
+// -----------------------------------------------------------------------------
+// M2 OBJECT MANAGER (drop-in replacement block)
+// -----------------------------------------------------------------------------
+const int M2_ERR_LATCH_BARS = 10
+
+var bool[]   m2_inited_ref             = array.new_bool(1, false)
+var bool[]   m2_step0_done_ref         = array.new_bool(1, false)
+var bool[]   m2_drop_req_ref           = array.new_bool(1, false)
+var bool[]   m2_prev_op_ref            = array.new_bool(1, false)
+var bool[]   m2_prev_op_valid_ref      = array.new_bool(1, false)
+
+var int[]    m2_last_error_bar_ref     = array.new_int(1, na)
+var int[]    m2_last_update_bar_ref    = array.new_int(1, na)
+var string[] m2_status_rsp_snap_ref    = array.new_string(1, "STATUS_RSP|m=M2|enabled=0|lvl=0.0000|load=0.0000|errors=0|age_b=-1|total=0")
+
+m2_is_inited_internal() =>
+    array.get(m2_inited_ref, 0)
+
+m2_raise_error() =>
+    array.set(m2_last_error_bar_ref, 0, bar_index)
+    true
+
+m2_is_enabled() =>
+    m2_is_inited_internal() and enable_object_manager and enable_system_core
+
+m2_operational_now() =>
+    m2_is_enabled() and system_initialized
+
+m2_step1_gate_active() =>
+    true
+
+m2_request_off_clean() =>
+    array.set(m2_drop_req_ref, 0, true)
+    true
+
+m2_age_bars_since_update() =>
+    int u = array.get(m2_last_update_bar_ref, 0)
+    na(u) ? -1 : math.max(0, bar_index - u)
+
+m2_step0_init_once() =>
+    if array.get(m2_step0_done_ref, 0)
+        true
+    else
+        array.set(m2_drop_req_ref, 0, false)
+        array.set(m2_prev_op_ref, 0, false)
+        array.set(m2_prev_op_valid_ref, 0, false)
+
+        array.set(m2_last_error_bar_ref, 0, na)
+        array.set(m2_last_update_bar_ref, 0, na)
+
+        array.set(m2_status_rsp_snap_ref, 0, "STATUS_RSP|m=M2|enabled=0|lvl=0.0000|load=0.0000|errors=0|age_b=-1|total=0")
+
+        array.set(m2_inited_ref, 0, true)
+        array.set(m2_step0_done_ref, 0, true)
+        true
+
+m2_step2_calc() =>
+    [false, 0, false, false]
+
+m2_step3_apply(bool do_age, int age, bool do_force, bool do_test) =>
+    if barstate.isconfirmed
+        if m2_operational_now()
+            array.set(m2_last_update_bar_ref, 0, bar_index)
+
+        if array.get(m2_drop_req_ref, 0)
+            array.set(m2_drop_req_ref, 0, false)
+
+    true
+
+m2_step4_transitions() =>
+    if not m2_is_inited_internal()
+        true
+    else
+        bool op = m2_operational_now()
+
+        if not array.get(m2_prev_op_valid_ref, 0)
+            array.set(m2_prev_op_ref, 0, op)
+            array.set(m2_prev_op_valid_ref, 0, true)
+
+            if not op
+                array.set(m2_drop_req_ref, 0, true)
+        else
+            bool prev = array.get(m2_prev_op_ref, 0)
+            if prev and not op
+                array.set(m2_drop_req_ref, 0, true)
+
+            array.set(m2_prev_op_ref, 0, op)
+
+        true
+
+m2_step5_draw() =>
+    true
+
+m2_step6_status_snapshot_update() =>
+    bool en = m2_operational_now()
+
+    int u = array.get(m2_last_update_bar_ref, 0)
+    int e = array.get(m2_last_error_bar_ref, 0)
+
+    float lvl = 0.0
+    float load = (en and u == bar_index) ? 1.0 : 0.0
+
+    bool err_latched = (not na(e)) and (bar_index - e <= M2_ERR_LATCH_BARS)
+    int err = (en and err_latched) ? 1 : 0
+
+    string rsp = (
+        "STATUS_RSP|m=M2|enabled=" + (en ? "1" : "0") +
+        "|lvl=" + str.tostring(lvl, "#.####") +
+        "|load=" + str.tostring(load, "#.####") +
+        "|errors=" + str.tostring(err) +
+        "|age_b=" + str.tostring(m2_age_bars_since_update()) +
+        "|total=0"
+    )
+
+    array.set(m2_status_rsp_snap_ref, 0, rsp)
+    true
+
+get_module2_status_rsp() =>
+    array.get(m2_status_rsp_snap_ref, 0)
+
+// Optional alias for downstream modules/HUDs.
+m2_is_ready() =>
+    m2_inited
+
+
+// Mirror sync (top-level)
+m1_inited := array.get(m1_inited_ref, 0)
+m2_inited := array.get(m2_inited_ref, 0)
+m1_step0_done := array.get(m1_step0_done_ref, 0)
+m2_step0_done := array.get(m2_step0_done_ref, 0)
+m1_last_write_bar := array.get(m1_last_write_bar_ref, 0)
+m1_last_update_bar := array.get(m1_last_update_bar_ref, 0)
+m2_last_update_bar := array.get(m2_last_update_bar_ref, 0)
